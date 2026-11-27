@@ -560,17 +560,43 @@ void kernel_main_body(asd_bib_t *bib, uint64_t magic) {
             }
         }
     } else if (block_count() > 1) {
-        extern uint32_t ramfs_mount_root(void);
-        ramfs_mount_root();
-        serial_puts("    vfs: mounted ramfs at / (live media)\n");
-        ramfs_root_mkdir("/bin");
-
         /* Smaller virtio disk is the live FAT image (live.img). */
         block_dev_t *live = block_get(0);
         for (int i = 1; i < block_count(); i++) {
             block_dev_t *d = block_get(i);
             if (d && live && d->sector_count < live->sector_count)
                 live = d;
+        }
+
+        /* Install target disk: mount its FFS root at / when it has one,
+         * so an installed system sees its own /home and files. */
+        block_dev_t *inst = NULL;
+        for (int i = 0; i < block_count(); i++) {
+            block_dev_t *d = block_get(i);
+            if (d && d != live && (!inst || d->sector_count > inst->sector_count))
+                inst = d;
+        }
+        int inst_root_ok = 0;
+        if (inst) {
+            uint8_t hdr_sec[512], part_sec[512];
+            if (inst->read(inst, 1, 1, hdr_sec) == 0 &&
+                memcmp(hdr_sec, "EFI PART", 8) == 0 &&
+                inst->read(inst, 2, 1, part_sec) == 0) {
+                uint64_t rt_first = rd64le(part_sec + 128 + 32);
+                uint64_t rt_last  = rd64le(part_sec + 128 + 40);
+                if (rt_first && rt_last > rt_first &&
+                    ffs_mount_dev("/", inst, rt_first,
+                                  (rt_last - rt_first) + 1)) {
+                    serial_puts("    vfs: FFS at / (installed root)\n");
+                    inst_root_ok = 1;
+                }
+            }
+        }
+        if (!inst_root_ok) {
+            extern uint32_t ramfs_mount_root(void);
+            ramfs_mount_root();
+            serial_puts("    vfs: mounted ramfs at / (live media)\n");
+            ramfs_root_mkdir("/bin");
         }
         if (live && try_mount_fat_volume(live, 0, live->sector_count, "/boot")) {
             stat_info_t st;
