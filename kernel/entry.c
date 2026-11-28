@@ -13,6 +13,7 @@
 #include "vfs/vfs.h"
 #include "vfs/fat32.h"
 #include "vfs/ffs.h"
+#include "vfs/hammer2.h"
 #include "drv/adf.h"
 #include "drv/virtio_blk.h"
 #include "drv/virtio_net.h"
@@ -514,15 +515,25 @@ void kernel_main_body(asd_bib_t *bib, uint64_t magic) {
                     uint64_t rt_first  = rd64le(pe1 + 32);
                     uint64_t rt_last   = rd64le(pe1 + 40);
 
-                    /* Try FFS on root partition */
+                    /* Root partition: HAMMER2 (current), FFS (legacy installs) */
                     if (rt_first && rt_last > rt_first) {
-                        uint32_t fid = ffs_mount_dev("/", d0, rt_first,
-                                                     (rt_last - rt_first) + 1);
-                        if (fid) {
-                            serial_puts("    vfs: FFS at / (root partition LBA ");
+                        uint64_t root_secs = (rt_last - rt_first) + 1;
+                        uint32_t hid = hammer2_mount_dev("/", d0, rt_first,
+                                                         root_secs);
+                        if (hid) {
+                            serial_puts("    vfs: HAMMER2 at / (root partition LBA ");
                             serial_putu(rt_first);
                             serial_puts(")\n");
                             ffs_root_ok = 1;
+                        } else {
+                            uint32_t fid = ffs_mount_dev("/", d0, rt_first,
+                                                         root_secs);
+                            if (fid) {
+                                serial_puts("    vfs: FFS at / (legacy root, LBA ");
+                                serial_putu(rt_first);
+                                serial_puts(")\n");
+                                ffs_root_ok = 1;
+                            }
                         }
                     }
 

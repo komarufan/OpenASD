@@ -172,9 +172,16 @@ int usr_add(uid_t uid, gid_t gid, const char *name,
     u->gid     = gid;
     u->flags   = flags;
 
-    /* Salted hash: use random salt */
-    u->pw_salt = entropy_get64();
-    u->pw_hash = pw_hash_salted(password ? password : "", u->pw_salt);
+    /* Salted hash: use random salt.  An account created without a
+     * password is locked instead of accepting an empty password. */
+    if (password && password[0]) {
+        u->pw_salt = entropy_get64();
+        u->pw_hash = pw_hash_salted(password, u->pw_salt);
+    } else {
+        u->pw_salt = 0;
+        u->pw_hash = 0;
+        u->flags |= USR_FLAG_LOCKED;
+    }
 
     u_strncpy(u->name,  name,                  USR_NAME_LEN);
     u_strncpy(u->home,  home  ? home  : "/",   USR_HOME_LEN);
@@ -231,10 +238,9 @@ int usr_check_password(uid_t uid, const char *password) {
     if (u->flags & USR_FLAG_LOCKED)  return 0;
     if (u->flags & USR_FLAG_NOLOGIN) return 0;
 
-    /* If no password hash is set (0), allow login with empty password */
-    if (u->pw_hash == 0) {
-        return (password == NULL || password[0] == '\0');
-    }
+    /* No hash means the account is locked; empty passwords are never
+     * accepted. */
+    if (u->pw_hash == 0) return 0;
 
     uint64_t candidate = pw_hash_salted(password ? password : "", u->pw_salt);
     return u64_eq_safe(u->pw_hash, candidate);
@@ -243,8 +249,15 @@ int usr_check_password(uid_t uid, const char *password) {
 int usr_set_password(uid_t uid, const char *password) {
     asd_user_t *u = usr_find_by_uid(uid);
     if (!u) return -1;
+    if (!password || !password[0]) {
+        u->pw_salt = 0;
+        u->pw_hash = 0;
+        u->flags |= USR_FLAG_LOCKED;
+        return 0;
+    }
     u->pw_salt = entropy_get64();
-    u->pw_hash = pw_hash_salted(password ? password : "", u->pw_salt);
+    u->pw_hash = pw_hash_salted(password, u->pw_salt);
+    u->flags &= ~USR_FLAG_LOCKED;
     return 0;
 }
 
@@ -398,6 +411,11 @@ int usr_load_passwd(const char *buf, size_t len) {
         if (u) {
             if (is_hex64(salt_s)) u->pw_salt = parse_hex64(salt_s);
             if (is_hex64(hash_s)) u->pw_hash = parse_hex64(hash_s);
+            /* usr_add() pre-creates accounts without a password as LOCKED;
+             * a persisted hash means the account is usable unless the DB
+             * explicitly says "locked". */
+            if (u->pw_hash != 0 && !(flags & USR_FLAG_LOCKED))
+                u->flags &= ~USR_FLAG_LOCKED;
         }
 
         loaded++;

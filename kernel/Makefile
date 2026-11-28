@@ -47,6 +47,7 @@ OBJS = \
     $(BUILD)/vfs.o \
     $(BUILD)/fat32.o \
     $(BUILD)/ffs.o \
+    $(BUILD)/hammer2.o \
     $(BUILD)/ramfs.o \
     $(BUILD)/adf.o \
     $(BUILD)/virtio_blk.o \
@@ -116,6 +117,9 @@ $(BUILD)/fat32.o: vfs/fat32.c | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(BUILD)/ffs.o: vfs/ffs.c  | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/hammer2.o: vfs/hammer2.c vfs/hammer2.h | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(BUILD)/ramfs.o: vfs/ramfs.c  | $(BUILD)

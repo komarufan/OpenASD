@@ -105,7 +105,9 @@ void port_close(port_t id) {
 }
 
 int port_send(port_t id, const void *msg, size_t len) {
-    if (len == 0 || len > PORT_MSG_MAX) return -1;
+    /* len includes the 8-byte header; shorter messages would underflow
+     * the payload length below. */
+    if (len < sizeof(msg_hdr_t) || len > PORT_MSG_MAX) return -1;
     port_obj_t *p = port_find_by_id(id);
     if (!p) return -1;
 
@@ -114,10 +116,9 @@ int port_send(port_t id, const void *msg, size_t len) {
     slot.hdr.len = (uint32_t)len;
 
     if (len <= PORT_INLINE_MAX) {
-        /* Inline path */
+        /* Inline path: header + at most 48 payload bytes. */
         memcpy(slot.payload, (const uint8_t *)msg + sizeof(msg_hdr_t),
-               len - sizeof(msg_hdr_t) < PORT_INLINE_MAX ?
-                   len - sizeof(msg_hdr_t) : PORT_INLINE_MAX);
+               len - sizeof(msg_hdr_t));
         const msg_hdr_t *mh = (const msg_hdr_t *)msg;
         slot.hdr.type = mh->type;
     } else {

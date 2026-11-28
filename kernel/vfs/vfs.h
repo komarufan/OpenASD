@@ -54,6 +54,8 @@ typedef uint32_t fd_t;
 #define VFS_EISDIR      (-7)  /* is a directory */
 #define VFS_ENOTDIR     (-8)  /* not a directory */
 #define VFS_EMFILE      (-9)  /* too many open files */
+#define VFS_EAGAIN      (-10) /* pipe empty/full; retry after yield */
+#define VFS_EPIPE       (-11) /* pipe reader/writer closed */
 
 /* ------------------------------------------------------------------------- */
 
@@ -123,6 +125,7 @@ typedef struct {
 
 struct pcb;  /* forward */
 typedef struct ringbuf_t ringbuf_t;  /* forward */
+struct vfs_pipe;  /* forward: anonymous pipe endpoint state */
 
 typedef struct vfsnode {
     uint32_t       node_id;     /* 0 = free slot */
@@ -135,6 +138,7 @@ typedef struct vfsnode {
     vfs_bctx_t     bctx;        /* backend-private context */
     struct pcb    *pcb;         /* owning process */
     ringbuf_t      *ring;       /* non-NULL for ring-buffer synthetic nodes */
+    struct vfs_pipe *pipe;      /* non-NULL for anonymous pipe endpoints */
     uint32_t       port_id;     /* non-0 for port synthetic nodes */
     struct vfsnode *next;       /* intrusive list */
 } vfsnode_t;

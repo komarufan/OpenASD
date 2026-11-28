@@ -18,5 +18,6 @@ void fb_console_draw_button(uint32_t x, uint32_t y, uint32_t w, uint32_t h, cons
 
 void fb_console_info(uint32_t *w, uint32_t *h, uint32_t *stride, uint32_t *fmt);
 void fb_console_blit(const uint32_t *buf, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+void fb_console_blit_row(const uint32_t *src, uint32_t x, uint32_t y, uint32_t w);
 
 #endif

@@ -435,6 +435,13 @@ void fb_console_info(uint32_t *w, uint32_t *h, uint32_t *stride, uint32_t *fmt) 
     if (fmt) *fmt = g_fmt;
 }
 
+void fb_console_blit_row(const uint32_t *src, uint32_t x, uint32_t y, uint32_t w) {
+    if (!g_fb || !src || x >= g_w || y >= g_h) return;
+    if (x + w > g_w) w = g_w - x;
+    uint32_t *dst = g_fb + (uint64_t)y * g_stride + x;
+    for (uint32_t col = 0; col < w; col++) dst[col] = src[col];
+}
+
 void fb_console_blit(const uint32_t *buf, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (!g_fb || x >= g_w || y >= g_h) return;
     if (x + w > g_w) w = g_w - x;

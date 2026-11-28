@@ -42,19 +42,26 @@ uint32_t g_stride = 0;
 uint32_t g_format = 0;
 
 /* Desktop wallpaper: raw 1280x800 XRGB8888 pixels loaded at startup from
- * /boot/wallpaper.bin into a BSS buffer (NOT embedded in the binary — that
- * bloated ws to 4 MB, which choked the installer's FFS copy and the Mach-O
- * loader).  Falls back to a solid colour if the file is missing/short. */
+ * /boot/wallpaper.bin into an anonymous mapping (NOT embedded in the binary —
+ * that bloated ws to 4 MB, which choked the installer's FFS copy and the
+ * Mach-O loader).  Falls back to a solid colour if the file is missing/short. */
 #define WP_W 1280u
 #define WP_H 800u
-static uint32_t g_wallpaper[WP_W * WP_H];   /* 4 MB, zero-fill BSS (demand-paged) */
+static uint32_t *g_wallpaper = NULL;        /* 4 MB anonymous mapping */
 static int      g_have_wallpaper = 0;
 
 static void load_wallpaper(void) {
+    g_wallpaper = (uint32_t *)asd_mmap(NULL, WP_W * WP_H * 4,
+                                      PROT_READ | PROT_WRITE,
+                                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (!g_wallpaper || g_wallpaper == MAP_FAILED) {
+        g_wallpaper = NULL;
+        return;
+    }
     int fd = asd_open("/boot/wallpaper.bin", O_RDONLY);
     if (fd < 0) return;
     uint8_t *p = (uint8_t *)g_wallpaper;
-    size_t want = sizeof(g_wallpaper), total = 0;
+    size_t want = (size_t)WP_W * WP_H * 4, total = 0;
     while (total < want) {
         long r = asd_read(fd, p + total, want - total);
         if (r <= 0) break;

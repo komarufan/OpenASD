@@ -9,7 +9,7 @@
 #include "init_internal.h"
 #include "../kernel/block/gpt.h"
 #include "../kernel/vfs/fat32.h"
-#include "../kernel/vfs/ffs.h"
+#include "../kernel/vfs/hammer2.h"
 #include "../kernel/mm/mm.h"
 
 /* Sectors reserved between GPT entries and first usable LBA (2048).
@@ -57,6 +57,12 @@ static int installer_invoke_on_stack(int (*fn)(void)) {
 }
 
 static int wrap_gpt_init(void) {
+    /* Installing always lays out a fresh ESP + ASD root.  Clearing the
+     * protective MBR forces gpt_init_single_disk() to repartition even
+     * when the target already contains a flat FAT image or another GPT. */
+    uint8_t zero[512];
+    memset(zero, 0, sizeof(zero));
+    if (g_stack_tgt->write(g_stack_tgt, 0, 1, zero) != 0) return -1;
     return gpt_init_single_disk(g_stack_tgt);
 }
 
@@ -412,7 +418,9 @@ static void apply_install_credentials(int has_user, int wheel) {
         if (root) {
             root->pw_hash = 0;
             root->pw_salt = 0;
+            root->flags |= USR_FLAG_LOCKED;
         }
+        serial_puts("  WARN: no root password supplied — root login disabled\n");
     }
 
     if (!has_user || !g_install_user[0]) return;
@@ -599,10 +607,10 @@ static int gpt_root_partition(block_dev_t *dev,
 }
 
 /* ------------------------------------------------------------------ */
-/* Copy a binary from src_path to dst_path on the mounted FFS          */
+/* Copy a binary from src_path to dst_path on the mounted root FS      */
 /* ------------------------------------------------------------------ */
 
-static void copy_file_to_ffs(const char *src_path, const char *dst_path) {
+static void copy_file_to_root(const char *src_path, const char *dst_path) {
     stat_info_t st;
     if (vfs_stat(src_path, &st) != 0) return;
     if (st.kind != VFS_NODE_FILE || st.size <= 0) return;
@@ -626,10 +634,10 @@ static void copy_file_to_ffs(const char *src_path, const char *dst_path) {
 }
 
 /* Copy every regular file from src_dir (e.g. /boot/bin) into dst_dir (/bin) on
- * the FFS root.  Enumerates the directory instead of using a hardcoded list, so
+ * the root FS.  Enumerates the directory instead of using a hardcoded list, so
  * newly added binaries (hx, files, do, apm, ...) are always installed and the
  * list never goes stale. */
-static void copy_dir_to_ffs(const char *src_dir, const char *dst_dir) {
+static void copy_dir_to_root(const char *src_dir, const char *dst_dir) {
     static vfs_dirent_t ents[128];
     uint32_t n = 0;
     if (vfs_readdir(src_dir, ents, 128, &n) != 0) return;
@@ -643,16 +651,16 @@ static void copy_dir_to_ffs(const char *src_dir, const char *dst_dir) {
         strncpy(dst, dst_dir, sizeof(dst) - 1); dst[sizeof(dst) - 1] = 0;
         if (dst[strlen(dst) - 1] != '/') strncat(dst, "/", sizeof(dst) - strlen(dst) - 1);
         strncat(dst, ents[i].name, sizeof(dst) - strlen(dst) - 1);
-        copy_file_to_ffs(src, dst);
+        copy_file_to_root(src, dst);
     }
 }
 
 /* ------------------------------------------------------------------ */
-/* Deploy base directory structure + binaries to FFS root              */
+/* Deploy base directory structure + binaries to the root FS           */
 /* ------------------------------------------------------------------ */
 
 static void deploy_directory_structure(const char *user_name) {
-    serial_puts("  [deploy] Creating base directory structure on FFS\n");
+    serial_puts("  [deploy] Creating base directory structure on root FS\n");
 
     static const char *dirs[] = {
         "/bin", "/sbin", "/boot", "/etc",
@@ -801,12 +809,12 @@ static void deploy_directory_structure(const char *user_name) {
         }
     }
 
-    /* Copy ALL user binaries from live /boot/bin → FFS /bin (and sbin).
+    /* Copy ALL user binaries from live /boot/bin → root /bin (and sbin).
      * Enumerated, not a hardcoded list, so hx/files/do/apm/grep/... are never
      * left out. */
-    serial_puts("  [deploy] Copying binaries to FFS\n");
-    copy_dir_to_ffs("/boot/bin", "/bin");
-    copy_dir_to_ffs("/boot/sbin", "/sbin");
+    serial_puts("  [deploy] Copying binaries to root FS\n");
+    copy_dir_to_root("/boot/bin", "/bin");
+    copy_dir_to_root("/boot/sbin", "/sbin");
 
     serial_puts("  [deploy] Directory structure ready\n");
 }
@@ -839,12 +847,15 @@ int installer_run(void) {
     if (!confirmed) return 0;
 
     /* ---- Find live-media source ---- */
-    block_dev_t *source = NULL;
-    uint64_t best_sz = 0;
-    for (int i = 0; i < block_count(); i++) {
-        block_dev_t *d = block_get(i);
-        if (!d || !d->read || d == target) continue;
-        if (d->sector_count > best_sz) { best_sz = d->sector_count; source = d; }
+    /* The kernel booted from the first registered disk, so that is the live
+     * media.  Never guess by size and never use the target as the source. */
+    block_dev_t *source = block_first();
+    if (!source || source == target) {
+        source = NULL;
+        for (int i = 0; i < block_count(); i++) {
+            block_dev_t *d = block_get(i);
+            if (d && d->read && d != target) { source = d; break; }
+        }
     }
     if (!source) {
         serial_puts("Installer error: live media disk not found.\n");
@@ -885,38 +896,43 @@ int installer_run(void) {
     }
     serial_port_puts("[installer] copy ok\n");
 
-    /* ---- Step 2b: Format root partition (UFS/FFS) ---- */
-    serial_port_puts("[installer] formatting root (UFS) partition...\n");
+    /* ---- Step 2b: Format root partition (HAMMER2) ---- */
+    serial_port_puts("[installer] formatting root (HAMMER2) partition...\n");
     tui_screen_progress(2, 0, 3);
     {
         uint64_t root_first = 0, root_secs = 0;
         if (gpt_root_partition(target, &root_first, &root_secs) != 0) {
-            serial_puts("WARN: could not locate root partition — skipping FFS format\n");
-        } else {
-            serial_port_puts("[installer] root partition: LBA=");
-            put_u64(root_first);
-            serial_port_puts(" secs=");
-            put_u64(root_secs);
-            serial_port_puts("\n");
-
-            if (ffs_format(target, root_first, root_secs) != 0) {
-                serial_puts("WARN: FFS format failed — continuing without root FS\n");
-            } else {
-                serial_port_puts("[installer] FFS format ok\n");
-
-                /* Mount FFS at / (replaces ramfs for deploy) */
-                uint32_t ffs_id = ffs_mount_dev("/", target,
-                                                root_first, root_secs);
-                if (ffs_id == 0) {
-                    serial_puts("WARN: FFS mount failed — deploying to ramfs\n");
-                } else {
-                    serial_port_puts("[installer] FFS mounted at /\n");
-                }
-            }
+            serial_puts("FAILED: cannot locate the ASD root partition.\n");
+            tui_screen_done(0);
+            int key; do { key = read_menu_key(); } while (key != 3 && key != 4);
+            return -1;
         }
+        serial_port_puts("[installer] root partition: LBA=");
+        put_u64(root_first);
+        serial_port_puts(" secs=");
+        put_u64(root_secs);
+        serial_port_puts("\n");
+
+        if (hammer2_format(target, root_first, root_secs) != 0) {
+            serial_puts("FAILED: HAMMER2 format failed.\n");
+            tui_screen_done(0);
+            int key; do { key = read_menu_key(); } while (key != 3 && key != 4);
+            return -1;
+        }
+        serial_port_puts("[installer] HAMMER2 format ok\n");
+
+        /* Mount HAMMER2 at / (replaces ramfs for deploy) */
+        uint32_t h2_id = hammer2_mount_dev("/", target, root_first, root_secs);
+        if (h2_id == 0) {
+            serial_puts("FAILED: HAMMER2 mount failed.\n");
+            tui_screen_done(0);
+            int key; do { key = read_menu_key(); } while (key != 3 && key != 4);
+            return -1;
+        }
+        serial_port_puts("[installer] HAMMER2 mounted at /\n");
     }
 
-    /* ---- Step 3: Deploy directory layout to FFS / ---- */
+    /* ---- Step 3: Deploy directory layout to HAMMER2 / ---- */
     serial_port_puts("[installer] preparing directory layout...\n");
     tui_screen_progress(2, 1, 3);
     deploy_directory_structure(NULL);

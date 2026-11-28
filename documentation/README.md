@@ -58,7 +58,7 @@ ld64.lld -arch x86_64 -platform_version macos 13.0 13.0 \
 | Architecture | x86-64 |
 | Binary format | Mach-O 64-bit |
 | Boot | UEFI → asdboot → kernel |
-| Root FS | ramfs (live) / FFS (installed) |
+| Root FS | ramfs (live) / HAMMER2 (installed; FFS legacy fallback) |
 | Syscall interface | SYSCALL/SYSRET, 39 syscalls |
 | C runtime | libasd (freestanding) |
 | Rust runtime | libasd_sys (no_std) |

@@ -167,6 +167,8 @@ void amm_phys_init(const void *mmap, uint32_t count, uint32_t entry_sz) {
         if (m->type != ASD_MEM_FREE) continue;
         paddr_t base = PAGE_ALIGN(m->base);
         paddr_t end  = PAGE_ALIGN_DOWN(m->base + m->pages * PAGE_SIZE);
+        /* Never hand out the real-mode IVT / low BIOS area. */
+        if (base < (1ULL << 20)) base = (1ULL << 20);
         if (end <= base) continue;
 
         if (base < g_phys.phys_base) g_phys.phys_base = base;
@@ -234,6 +236,8 @@ paddr_t amm_phys_alloc(uint32_t order) {
         pi->order = (uint8_t)order;
         pi->refcount = 1;
         spin_unlock(&g_phys.lock);
+        /* Physical page 0 must never be treated as an allocation failure. */
+        if (paddr == 0) return amm_phys_alloc(order);
         return paddr;
     }
     spin_unlock(&g_phys.lock);

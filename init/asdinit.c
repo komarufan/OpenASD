@@ -130,26 +130,18 @@ static void login_prompt(void) {
             pw[--pwl] = '\0';
         }
 
-        /* Check password. If it fails, we allow a fallback for root or 
-         * users with no hash set, to prevent system lockout. */
+        /* No fallback: passwordless/locked accounts must never log in. */
         if (!usr_check_password(u->uid, pw)) {
-            /* Fallback: if it's root or hash is 0, and password was empty, allow.
-             * Otherwise, it's a real failure. */
-            int is_root = (u->uid == 0);
-            int no_hash = (u->pw_hash == 0);
-            int empty_pw = (pw[0] == '\0');
-
-            if ((is_root || no_hash) && empty_pw) {
-                /* Allow login */
-            } else {
+            int locked = auth_fail(u->uid);
+            if (locked)
+                serial_puts("Too many failures — account temporarily locked.\n");
+            else
                 serial_puts("Login incorrect.\n");
-                if (u->pw_hash == 0) {
-                    serial_puts("  (accounts not loaded from disk — use one install disk,");
-                    serial_puts(" run installer again, or avoid 'make install' after GPT install)\n");
-                }
-                continue;
-            }
+            if (u->pw_hash == 0)
+                serial_puts("  (account locked: no password set)\n");
+            continue;
         }
+        auth_success(u->uid);
         g_shell_uid = u->uid;
         g_shell_gid = u->gid;
         serial_puts("Welcome to ASD.\n");

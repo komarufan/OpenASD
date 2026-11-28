@@ -14,6 +14,9 @@ DISK_DIR := $(BUILD_DIR)/disk
 DISK_BOOT_DIR := $(DISK_DIR)/boot
 DISK_EFI_DIR := $(DISK_DIR)/EFI/BOOT
 DISK_IMG := $(DISK_DIR)/asd-target.img
+# GPT installs keep FAT32 in partition 1 at LBA 2048 (1 MiB); mtools needs
+# the @@1M offset there.  Flat FAT32 images (make install from scratch) do not.
+DISK_MTOOLS = $(shell if [ -f "$(DISK_IMG)" ] && dd if="$(DISK_IMG)" bs=1 skip=512 count=8 2>/dev/null | grep -aq 'EFI PART'; then echo "$(DISK_IMG)@@1M"; else echo "$(DISK_IMG)"; fi)
 LIVE_IMG := $(RUN_DIR)/live.img
 # Try common OVMF paths
 OVMF_CODE ?= $(shell for f in \
@@ -260,29 +263,30 @@ install: all
 	else \
 		if dd if="$(DISK_IMG)" bs=1 skip=512 count=8 2>/dev/null | grep -aq 'EFI PART'; then \
 			echo "  $(DISK_IMG): GPT/OpenASD layout kept (no mkfs)"; \
-		elif ! minfo -i "$(DISK_IMG)" :: >/dev/null 2>&1; then \
+		elif ! minfo -i "$(DISK_MTOOLS)" :: >/dev/null 2>&1; then \
 			mkfs.vfat -F 32 "$(DISK_IMG)" >/dev/null; \
 		fi; \
 	fi
-	@mmd -i "$(DISK_IMG)" ::/EFI ::/EFI/BOOT ::/boot ::/bin ::/sbin 2>/dev/null || true
-	@mcopy -o -i "$(DISK_IMG)" "$(DISK_EFI_DIR)/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
-	@mcopy -o -i "$(DISK_IMG)" "$(DISK_EFI_DIR)/asdkernel.bin" ::/EFI/BOOT/asdkernel.bin
-	@mcopy -o -i "$(DISK_IMG)" "$(DISK_EFI_DIR)/asdboot.conf" ::/EFI/BOOT/asdboot.conf
-	@mcopy -o -i "$(DISK_IMG)" "$(DISK_BOOT_DIR)/asdkernel.bin" ::/boot/asdkernel.bin
-	@mcopy -o -i "$(DISK_IMG)" "$(DISK_BOOT_DIR)/asdboot.conf" ::/boot/asdboot.conf
-	@mcopy -o -i "$(DISK_IMG)" userland/sh/build/asdsh ::/bin/asdsh
-	@mcopy -o -i "$(DISK_IMG)" userland/ws/build/ws ::/bin/ws
-	@mcopy -o -i "$(DISK_IMG)" userland/dock/build/dock ::/bin/dock
-	@mcopy -o -i "$(DISK_IMG)" userland/term/build/term ::/bin/term
-	@mcopy -o -i "$(DISK_IMG)" userland/files/build/files ::/bin/files
+	@mmd -i "$(DISK_MTOOLS)" ::/EFI ::/EFI/BOOT ::/boot ::/bin ::/sbin 2>/dev/null || true
+	@mcopy -o -i "$(DISK_MTOOLS)" "$(DISK_EFI_DIR)/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
+	@mcopy -o -i "$(DISK_MTOOLS)" "$(DISK_EFI_DIR)/asdkernel.bin" ::/EFI/BOOT/asdkernel.bin
+	@mcopy -o -i "$(DISK_MTOOLS)" "$(DISK_EFI_DIR)/asdboot.conf" ::/EFI/BOOT/asdboot.conf
+	@mcopy -o -i "$(DISK_MTOOLS)" "$(DISK_BOOT_DIR)/asdkernel.bin" ::/boot/asdkernel.bin
+	@mcopy -o -i "$(DISK_MTOOLS)" "$(DISK_BOOT_DIR)/asdboot.conf" ::/boot/asdboot.conf
+	@mcopy -o -i "$(DISK_MTOOLS)" userland/sh/build/asdsh ::/bin/asdsh
+	@mcopy -o -i "$(DISK_MTOOLS)" userland/ws/build/ws ::/bin/ws
+	@mcopy -o -i "$(DISK_MTOOLS)" userland/dock/build/dock ::/bin/dock
+	@mcopy -o -i "$(DISK_MTOOLS)" userland/term/build/term ::/bin/term
+	@mcopy -o -i "$(DISK_MTOOLS)" userland/files/build/files ::/bin/files
 	@for b in $(LIVE_BINS); do \
-		mcopy -o -i "$(DISK_IMG)" userland/bin/build/$$b ::/bin/$$b; \
+		mcopy -o -i "$(DISK_MTOOLS)" userland/bin/build/$$b ::/bin/$$b; \
 	done
-	@[ -f userland/hx/build/hx ] && mcopy -o -i "$(DISK_IMG)" userland/hx/build/hx ::/bin/hx || true
-	@mcopy -o -i "$(DISK_IMG)" userland/sbin/build/asdlog ::/sbin/asdlog
-	@mcopy -o -i "$(DISK_IMG)" userland/sbin/build/netd   ::/sbin/netd
+	@[ -f userland/hx/build/hx ] && mcopy -o -i "$(DISK_MTOOLS)" userland/hx/build/hx ::/bin/hx || true
+	@mcopy -o -i "$(DISK_MTOOLS)" userland/sbin/build/asdlog ::/sbin/asdlog
+	@mcopy -o -i "$(DISK_MTOOLS)" userland/sbin/build/netd   ::/sbin/netd
+	@[ -f userland/ws/wallpaper.bin ] && mcopy -o -i "$(DISK_MTOOLS)" userland/ws/wallpaper.bin ::/wallpaper.bin || true
 	@printf '#ASDPW1\n' > "$(RUN_DIR)/asdpw1.stub"
-	@mcopy -i "$(DISK_IMG)" "$(RUN_DIR)/asdpw1.stub" ::/ASDPW1
+	@mcopy -i "$(DISK_MTOOLS)" "$(RUN_DIR)/asdpw1.stub" ::/ASDPW1
 	@echo "Installation to $(DISK_IMG) complete."
 
 bfd: all
@@ -298,9 +302,9 @@ bfd: all
 	@if [ ! -f "$(OVMF_VARS_BFD)" ]; then \
 		cp "$(OVMF_VARS)" "$(OVMF_VARS_BFD)"; \
 	fi
-	@mcopy -o -i "$(DISK_IMG)" kernel/build/asdkernel.bin ::/EFI/BOOT/asdkernel.bin 2>/dev/null || true
-	@mcopy -o -i "$(DISK_IMG)" kernel/build/asdkernel.bin ::/boot/asdkernel.bin      2>/dev/null || true
-	@mcopy -o -i "$(DISK_IMG)" userland/bin/build/apm    ::/bin/apm                  2>/dev/null || true
+	@mcopy -o -i "$(DISK_MTOOLS)" kernel/build/asdkernel.bin ::/EFI/BOOT/asdkernel.bin 2>/dev/null || true
+	@mcopy -o -i "$(DISK_MTOOLS)" kernel/build/asdkernel.bin ::/boot/asdkernel.bin      2>/dev/null || true
+	@mcopy -o -i "$(DISK_MTOOLS)" userland/bin/build/apm    ::/bin/apm                  2>/dev/null || true
 	$(QEMU) \
 		-machine q35,accel=kvm:tcg \
 		-cpu qemu64 \
@@ -331,6 +335,8 @@ bfd-debug: all
 		echo "No $(DISK_IMG) — run: make install"; \
 		exit 1; \
 	fi
+	@mcopy -o -i "$(DISK_MTOOLS)" kernel/build/asdkernel.bin ::/EFI/BOOT/asdkernel.bin
+	@mcopy -o -i "$(DISK_MTOOLS)" kernel/build/asdkernel.bin ::/boot/asdkernel.bin
 	@if [ ! -f "$(OVMF_VARS_BFD)" ]; then \
 		cp "$(OVMF_VARS)" "$(OVMF_VARS_BFD)"; \
 	fi

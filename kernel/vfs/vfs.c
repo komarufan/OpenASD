@@ -15,6 +15,15 @@
 
 static void **pcb_fd_table(struct pcb *p);
 
+/* Shared state for the two endpoints of an anonymous pipe.  Endpoint
+ * liveness is tracked through the vfsnode refcounts (dup/spawn increment
+ * them), so a reader can return EOF once every writer is closed. */
+typedef struct vfs_pipe {
+    ringbuf_t *rb;
+    vfsnode_t *rd;
+    vfsnode_t *wr;
+} vfs_pipe_t;
+
 typedef uint32_t spinlock_t;
 
 static inline void spin_lock(spinlock_t *l) {
@@ -277,6 +286,18 @@ fd_t vfs_open(const char *path, int flags, struct pcb *caller) {
     return fd;
 }
 
+static void pipe_drop_endpoint(vfsnode_t *node) {
+    vfs_pipe_t *p = node->pipe;
+    if (!p) return;
+    if (p->rd == node) p->rd = NULL;
+    if (p->wr == node) p->wr = NULL;
+    node->pipe = NULL;
+    if (!p->rd && !p->wr) {
+        kfree(p->rb);
+        kfree(p);
+    }
+}
+
 int vfs_close(fd_t fd) {
     /* 0/1/2 are stdin/stdout/stderr handled by syscall layer, not VFS */
     if (fd <= 2) return 0;
@@ -308,6 +329,7 @@ int vfs_close(fd_t fd) {
     if (node->refcount == 0) {
         if (node->backend && node->backend->ops.close)
             node->backend->ops.close(node->backend, node->bctx);
+        pipe_drop_endpoint(node);
         node->node_id = 0;
     }
 
@@ -327,6 +349,7 @@ void vfs_close_all(struct pcb *pcb) {
         if (node->refcount == 0) {
             if (node->backend && node->backend->ops.close)
                 node->backend->ops.close(node->backend, node->bctx);
+            pipe_drop_endpoint(node);
             node->node_id = 0;
         }
     }
@@ -369,8 +392,15 @@ int vfs_read(fd_t fd, void *buf, size_t n, size_t *got) {
             total += chunk;
         }
         if (got) *got = total;
+        int rc = 0;
+        if (total == 0) {
+            if (node->pipe && node->pipe->wr && node->pipe->wr->refcount > 0)
+                rc = VFS_EAGAIN;
+            else if (node->ring && !node->pipe)
+                rc = VFS_ERR;
+        }
         spin_unlock(&g_vfs_lock);
-        return (total > 0) ? 0 : VFS_ERR;
+        return rc;
     }
 
     /* Backend read */
@@ -415,6 +445,19 @@ int vfs_write(fd_t fd, const void *buf, size_t n) {
 
     /* Ring buffer synthetic write */
     if (node->ring) {
+        if (node->pipe && (!node->pipe->rd || node->pipe->rd->refcount == 0)) {
+            spin_unlock(&g_vfs_lock);
+            return VFS_EPIPE;
+        }
+        /* A pipe write is all-or-nothing: never split a request across a
+         * full/empty boundary, otherwise the caller cannot tell how much
+         * was consumed. */
+        uint64_t widx = __atomic_load_n(&node->ring->write_idx, __ATOMIC_RELAXED);
+        uint64_t ridx = __atomic_load_n(&node->ring->read_idx, __ATOMIC_ACQUIRE);
+        if (node->pipe && node->ring->slot_count - (widx - ridx) < n) {
+            spin_unlock(&g_vfs_lock);
+            return VFS_EAGAIN;
+        }
         size_t total = 0;
         const uint8_t *bp = (const uint8_t *)buf;
         while (total < n) {
@@ -425,7 +468,7 @@ int vfs_write(fd_t fd, const void *buf, size_t n) {
             total += chunk;
         }
         spin_unlock(&g_vfs_lock);
-        return (total > 0) ? 0 : VFS_ERR;
+        return (total > 0) ? 0 : ((node->pipe) ? VFS_EAGAIN : VFS_ERR);
     }
 
     /* Port synthetic write */
@@ -666,12 +709,16 @@ int vfs_pipe(int *rfd_out, int *wfd_out) {
     ringbuf_t *rb = (ringbuf_t *)kmalloc(rb_sz);
     if (!rb) return VFS_ENOSPC;
     if (ringbuf_init(rb, 1, 4096) != 0) { kfree(rb); return VFS_ERR; }
+    vfs_pipe_t *pipe = (vfs_pipe_t *)kmalloc(sizeof(*pipe));
+    if (!pipe) { kfree(rb); return VFS_ENOSPC; }
+    memset(pipe, 0, sizeof(*pipe));
+    pipe->rb = rb;
 
     spin_lock(&g_vfs_lock);
 
     uint32_t rid = alloc_node_id();
     uint32_t wid = rid ? alloc_node_id() : 0;
-    if (!rid || !wid) { spin_unlock(&g_vfs_lock); kfree(rb); return VFS_ENOSPC; }
+    if (!rid || !wid) { spin_unlock(&g_vfs_lock); kfree(pipe); kfree(rb); return VFS_ENOSPC; }
 
     vfsnode_t *rn = &g_nodes[rid];
     vfsnode_t *wn = &g_nodes[wid];
@@ -679,6 +726,8 @@ int vfs_pipe(int *rfd_out, int *wfd_out) {
     memset(wn, 0, sizeof(*wn));
     rn->node_id = rid; rn->refcount = 1; rn->flags = VFS_O_READ;  rn->ring = rb; rn->size = -1;
     wn->node_id = wid; wn->refcount = 1; wn->flags = VFS_O_WRITE; wn->ring = rb; wn->size = -1;
+    rn->pipe = pipe; wn->pipe = pipe;
+    pipe->rd = rn; pipe->wr = wn;
 
     void **fdt = cur->fd_table;
     fd_t rfd = 0, wfd = 0;
@@ -691,7 +740,7 @@ int vfs_pipe(int *rfd_out, int *wfd_out) {
     if (!rfd || !wfd) {
         if (rfd) fdt[rfd] = NULL;
         rn->node_id = 0; wn->node_id = 0;
-        spin_unlock(&g_vfs_lock); kfree(rb); return VFS_EMFILE;
+        spin_unlock(&g_vfs_lock); kfree(pipe); kfree(rb); return VFS_EMFILE;
     }
 
     spin_unlock(&g_vfs_lock);
@@ -721,6 +770,7 @@ int vfs_dup2(fd_t oldfd, fd_t newfd) {
         if (old->refcount == 0) {
             if (old->backend && old->backend->ops.close)
                 old->backend->ops.close(old->backend, old->bctx);
+            pipe_drop_endpoint(old);
             old->node_id = 0;
         }
     }

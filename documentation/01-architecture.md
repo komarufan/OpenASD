@@ -21,8 +21,9 @@ OpenASD is a monolithic-style kernel with a microkernel-inspired design: the ker
 │  └───────────┘  └────┬────┘  └──────────┘  └───────┘  │
 │                      │                                  │
 │  ┌─────────┐  ┌──────┴────┐  ┌──────────┐  ┌───────┐  │
-│  │  ramfs  │  │    FFS    │  │  FAT32   │  │  ADF  │  │
+│  │  ramfs  │  │  HAMMER2  │  │  FAT32   │  │  ADF  │  │
 │  └─────────┘  └───────────┘  └──────────┘  └───────┘  │
+│         legacy FFS root volumes are mounted as fallback │
 │                                                         │
 │  ┌──────────────────────────────────────────────────┐  │
 │  │         Hardware Abstraction / Drivers           │  │

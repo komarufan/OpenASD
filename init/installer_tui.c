@@ -253,9 +253,20 @@ int tui_screen_welcome(void) {
 int tui_screen_disk(block_dev_t **out) {
     block_dev_t *items[BLOCK_MAX_DEVS];
     int count = 0;
+    /* Never offer the live/boot media as a target: the installer is about
+     * to erase the selected disk.  Fall back to all disks only when the
+     * boot device is the sole writable disk. */
+    block_dev_t *boot = block_first();
     for (int i = 0; i < block_count() && count < BLOCK_MAX_DEVS; i++) {
         block_dev_t *d = block_get(i);
-        if (d && d->read && d->write) items[count++] = d;
+        if (!d || !d->read || !d->write || d == boot) continue;
+        items[count++] = d;
+    }
+    if (count == 0) {
+        for (int i = 0; i < block_count() && count < BLOCK_MAX_DEVS; i++) {
+            block_dev_t *d = block_get(i);
+            if (d && d->read && d->write) items[count++] = d;
+        }
     }
     if (count == 0) return -1;
 

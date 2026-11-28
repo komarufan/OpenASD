@@ -42,6 +42,10 @@
 #include <stddef.h>
 
 #define ESYS_FAULT    ((uint64_t)(int64_t)-14)   /* EFAULT */
+#define ESYS_INVAL    ((uint64_t)(int64_t)-22)   /* EINVAL */
+#define ESYS_PERM     ((uint64_t)(int64_t)-1)    /* EPERM  */
+#define ESYS_NOSYS    ((uint64_t)(int64_t)-38)   /* ENOSYS */
+#define ESYS_OVERFLOW ((uint64_t)(int64_t)-75)   /* EOVERFLOW */
 static int validate_user_ptr(const void *ptr, size_t size);
 static int validate_user_string(const char *ptr);
 static int copy_user_cstr(char *kbuf, size_t kcap, const char *uptr, size_t max_u);
@@ -251,23 +255,40 @@ static int copy_to_user(void *udst, const void *ksrc, size_t n) {
 }
 
 static uint64_t sys_fb_info(uint64_t w_ptr, uint64_t h_ptr, uint64_t stride_ptr, uint64_t fmt_ptr) {
-    if (!validate_user_ptr((void *)(uintptr_t)w_ptr, 4) || !validate_user_ptr((void *)(uintptr_t)h_ptr, 4) ||
-        !validate_user_ptr((void *)(uintptr_t)stride_ptr, 4) || !validate_user_ptr((void *)(uintptr_t)fmt_ptr, 4)) return ESYS_FAULT;
-    fb_console_info((uint32_t *)(uintptr_t)w_ptr, (uint32_t *)(uintptr_t)h_ptr, (uint32_t *)(uintptr_t)stride_ptr, (uint32_t *)(uintptr_t)fmt_ptr);
+    uint32_t w = 0, h = 0, stride = 0, fmt = 0;
+    fb_console_info(&w, &h, &stride, &fmt);
+    if (copy_to_user((void *)(uintptr_t)w_ptr, &w, sizeof(w)) != 0 ||
+        copy_to_user((void *)(uintptr_t)h_ptr, &h, sizeof(h)) != 0 ||
+        copy_to_user((void *)(uintptr_t)stride_ptr, &stride, sizeof(stride)) != 0 ||
+        copy_to_user((void *)(uintptr_t)fmt_ptr, &fmt, sizeof(fmt)) != 0)
+        return ESYS_FAULT;
     return 0;
 }
 
 static uint64_t sys_fb_blit(uint64_t buf_ptr, uint64_t x, uint64_t y, uint64_t w, uint64_t h) {
-    /* Validate reading w*h*4 bytes */
-    if (!validate_user_ptr((const void *)(uintptr_t)buf_ptr, w * h * 4)) return ESYS_FAULT;
-    fb_console_blit((const uint32_t *)(uintptr_t)buf_ptr, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h);
+    /* Copy into a kernel buffer: user pointers must never be dereferenced
+     * directly here — the kernel image itself lives below the canonical
+     * user-space boundary and would otherwise be reachable. */
+    if (w == 0 || h == 0 || w > 4096 || h > 4096) return ESYS_INVAL;
+    static uint32_t rowbuf[4096];
+    size_t row_bytes = (size_t)w * 4;
+    for (uint64_t row = 0; row < h; row++) {
+        const uint8_t *src = (const uint8_t *)(uintptr_t)buf_ptr + (size_t)row * row_bytes;
+        if (copy_from_user(rowbuf, src, row_bytes) != 0) return ESYS_FAULT;
+        fb_console_blit_row(rowbuf, (uint32_t)x, (uint32_t)y + (uint32_t)row,
+                            (uint32_t)w);
+    }
     return 0;
 }
 
 static uint64_t sys_get_mouse(uint64_t x_ptr, uint64_t y_ptr, uint64_t btn_ptr) {
-    if (!validate_user_ptr((void *)(uintptr_t)x_ptr, 4) || !validate_user_ptr((void *)(uintptr_t)y_ptr, 4) ||
-        !validate_user_ptr((void *)(uintptr_t)btn_ptr, 4)) return ESYS_FAULT;
-    ps2mouse_get_state((int32_t *)(uintptr_t)x_ptr, (int32_t *)(uintptr_t)y_ptr, (uint32_t *)(uintptr_t)btn_ptr);
+    int32_t x = 0, y = 0;
+    uint32_t btn = 0;
+    ps2mouse_get_state(&x, &y, &btn);
+    if (copy_to_user((void *)(uintptr_t)x_ptr, &x, sizeof(x)) != 0 ||
+        copy_to_user((void *)(uintptr_t)y_ptr, &y, sizeof(y)) != 0 ||
+        copy_to_user((void *)(uintptr_t)btn_ptr, &btn, sizeof(btn)) != 0)
+        return ESYS_FAULT;
     return 0;
 }
 
@@ -301,15 +322,28 @@ static uint64_t sys_port_close(uint64_t port_id) {
 }
 
 static uint64_t sys_port_send(uint64_t port_id, uint64_t msg_ptr, uint64_t len) {
-    if (!validate_user_ptr((const void *)(uintptr_t)msg_ptr, (size_t)len)) return ESYS_FAULT;
-    int rc = port_send((port_t)port_id, (const void *)(uintptr_t)msg_ptr, (size_t)len);
+    if (len == 0 || len > PORT_MSG_MAX) return ESYS_INVAL;
+    void *kbuf = kmalloc((size_t)len);
+    if (!kbuf) return (uint64_t)(int64_t)-12;
+    if (copy_from_user(kbuf, (const void *)(uintptr_t)msg_ptr, (size_t)len) != 0) {
+        kfree(kbuf);
+        return ESYS_FAULT;
+    }
+    int rc = port_send((port_t)port_id, kbuf, (size_t)len);
+    kfree(kbuf);
     return (uint64_t)(int64_t)rc;
 }
 
 static uint64_t sys_port_recv(uint64_t port_id, uint64_t buf_ptr, uint64_t cap, uint64_t blocking) {
-    if (!validate_user_ptr((void *)(uintptr_t)buf_ptr, (size_t)cap)) return ESYS_FAULT;
+    if (cap < PORT_SLOT_SIZE) return ESYS_INVAL;
+    if (cap > PORT_MSG_MAX) cap = PORT_MSG_MAX;
+    void *kbuf = kmalloc((size_t)cap);
+    if (!kbuf) return (uint64_t)(int64_t)-12;
     size_t len_out = 0;
-    int rc = port_recv((port_t)port_id, (void *)(uintptr_t)buf_ptr, (size_t)cap, &len_out, (int)blocking);
+    int rc = port_recv((port_t)port_id, kbuf, (size_t)cap, &len_out, (int)blocking);
+    if (rc == 0 && copy_to_user((void *)(uintptr_t)buf_ptr, kbuf, len_out) != 0)
+        rc = -1;
+    kfree(kbuf);
     if (rc != 0) return (uint64_t)(int64_t)rc;
     return (uint64_t)len_out;
 }
@@ -388,16 +422,6 @@ static int validate_user_str_array(const char **vec, size_t max_count,
     }
     return 0;
 }
-
-/* ------------------------------------------------------------------ */
-/* Error codes                                                          */
-/* ------------------------------------------------------------------ */
-
-
-#define ESYS_INVAL    ((uint64_t)(int64_t)-22)   /* EINVAL */
-#define ESYS_PERM     ((uint64_t)(int64_t)-1)    /* EPERM  */
-#define ESYS_NOSYS    ((uint64_t)(int64_t)-38)   /* ENOSYS */
-#define ESYS_OVERFLOW ((uint64_t)(int64_t)-75)   /* EOVERFLOW */
 
 /* ------------------------------------------------------------------ */
 /* Syscall implementations                                              */
@@ -502,6 +526,12 @@ static uint64_t sys_read(uint64_t fd, uint64_t buf_u, uint64_t n) {
             chunk = sizeof(kbuf);
         size_t got = 0;
         int r = vfs_read((fd_t)fd, kbuf, chunk, &got);
+        if (r == VFS_EAGAIN) {
+            /* Pipe is empty.  Report "no data" instead of blocking so
+             * interactive apps (term) can keep polling GUI events;
+             * readline() yields and retries on its side. */
+            break;
+        }
         if (r < 0) {
             if (total == 0) return (uint64_t)(int64_t)r;
             break;
@@ -553,6 +583,11 @@ static uint64_t sys_write(uint64_t fd, uint64_t buf_u, uint64_t n) {
         if (copy_from_user(kbuf, (const uint8_t *)buf + total, chunk) != 0)
             return ESYS_FAULT;
         int r = vfs_write((fd_t)fd, kbuf, chunk);
+        if (r == VFS_EAGAIN) {
+            /* Pipe full: let the reader drain it and retry the same chunk. */
+            sched_yield();
+            continue;
+        }
         if (r < 0) {
             if (total == 0) return (uint64_t)(int64_t)r;
             break;

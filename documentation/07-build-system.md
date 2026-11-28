@@ -48,7 +48,7 @@ OpenASD/
 │   ├── sched/       CFS scheduler
 │   ├── security/    Security module (permissions)
 │   ├── usr/         User/group database
-│   └── vfs/         VFS, ramfs, FFS, FAT32
+│   └── vfs/         VFS, ramfs, HAMMER2, legacy FFS, FAT32
 ├── userland/
 │   ├── bin/         Userland utilities (C)
 │   ├── fastfetch/   mifetch variant
@@ -73,7 +73,7 @@ Run from the repository root:
 | `make prepare-run` | Build live image (`build/run/live.img`) |
 | `make run` | Build + launch QEMU interactively |
 | `make run-debug` | Launch with QEMU monitor on stdio |
-| `make install-fresh` | Create a blank FAT32 install disk |
+| `make install-fresh` | Wipe the target image and create a flat FAT32 live/install image |
 | `make bfd-hxtest` | Headless CI test (hxtest autotest) |
 | `make clean` | Remove all build artifacts |
 
@@ -87,8 +87,8 @@ Run from the repository root:
 | `kernel/build/asdkernel.bin` | Kernel ELF (flat, loaded at 0x4000000) |
 | `userland/bin/build/<name>` | Userland Mach-O binaries |
 | `userland/hx/build/hx` | hx editor Mach-O binary |
-| `build/run/live.img` | Live bootable FAT32 image (QEMU) |
-| `build/disk/asd-target.img` | Install target disk image |
+| `build/run/live.img` | Live bootable flat FAT32 image (ramfs root) |
+| `build/disk/asd-target.img` | Install target; a TUI install turns it into GPT (FAT32 ESP + HAMMER2 root) |
 
 ---
 
@@ -206,7 +206,7 @@ For custom autotests, see `init/asdinit.c` — add a `kernel_cmdline_has("autote
 
 ## Disk image internals
 
-The live image (`live.img`) is a flat FAT32 file (64 MiB):
+The live image (`live.img`) is a single flat FAT32 file (64 MiB), not a GPT disk:
 
 ```
 live.img (FAT32)
@@ -226,4 +226,20 @@ live.img (FAT32)
     └── ... all LIVE_BINS
 ```
 
-At boot, the kernel mounts `EFI/BOOT/` as `/boot` (FAT32, read-only) and copies all binaries from `/boot/bin/` into ramfs as `/bin/`.
+At boot, the kernel mounts the FAT32 volume at `/boot` and copies all binaries from `/boot/bin/` into ramfs as `/bin/`. The live root itself stays in ramfs.
+
+### Installed GPT layout
+
+The TUI installer always repartitions the selected target and writes:
+
+```text
+target disk (GPT)
+├── #1  ESP, FAT32, 512 MiB      ← UEFI loader + kernel + /boot payload
+└── #2  ASD root, HAMMER2 (rest) ← main filesystem mounted at /
+```
+
+FAT32 therefore never holds the installed root filesystem. The live/boot
+media is excluded from the target list, and the live media is used as the
+copy source. If the HAMMER2 format or mount fails, the installer aborts
+instead of deploying into ramfs, so a successful install always has a
+bootable FAT32 ESP and a HAMMER2 root.

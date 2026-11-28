@@ -28,7 +28,7 @@ From its custom UEFI bootloader to a robust VFS and a growing userspace, OpenASD
 - **Advanced Scheduling**  
   Priority scheduler built on red-black trees. Per-CPU run-queue structures exist, but only the boot processor is started, so the system currently runs on a single CPU.
 - **Robust VFS & File Systems**  
-  Supports FAT32 (read/write) for boot and installed media, and a `ramfs` (read-write) for temporary data.
+  On installed GPT disks, FAT32 is used only for the UEFI system partition (mounted at `/boot`). The root filesystem is ASD HAMMER2: a copy-on-write, CRC32C-checksummed, 16 KiB-block design inspired by DragonFly HAMMER2 (the on-disk layout is ASD-specific and is not wire-compatible with DragonFly BSD). The live image remains a single flat FAT32 volume with a `ramfs` root; legacy FFS root volumes are still mounted as a fallback.
 - **Secure Foundation**  
   - Passwords are hashed with a salted FNV-1a variant plus Murmur-style finalization. This is not a password KDF (no bcrypt/scrypt/argon2), so it is not resistant to offline brute force; use strong passwords.
   - Strict pointer validation across all system calls to prevent userland from corrupting kernel space.
@@ -50,7 +50,7 @@ kernel/      — The core kernel
   ├─ ipc/    — Port-based IPC mechanism
   ├─ mm/     — Physical buddy allocator & virtual memory maps
   ├─ sched/  — CFS-style scheduler
-  └─ vfs/    — Virtual File System (FAT32, ramfs)
+  └─ vfs/    — Virtual File System (HAMMER2, legacy FFS, FAT32, ramfs)
 init/        — PID 1 (asdinit), TUI installer, login, and kernel shell
 userland/    — Bare-metal userspace environment
   ├─ libasd/ — Minimal freestanding libc
