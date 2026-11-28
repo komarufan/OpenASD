@@ -64,6 +64,7 @@ static const char g_smap[128] = {
 static int g_shift = 0;
 static int g_ctrl  = 0;
 static int g_ext   = 0;
+static int g_super = 0;   /* Left/Right Win (0xE0 0x5B/0x5C) held */
 
 void ps2kbd_init(void) {
     /* Flush any stale data */
@@ -94,6 +95,8 @@ void ps2kbd_isr_scancode(uint8_t sc) {
         if (sc == 0x51) { buf_push((char)0x86); return; }   /* PgDn */
         if (sc == 0x47) { buf_push((char)0x87); return; }   /* Home */
         if (sc == 0x4F) { buf_push((char)0x88); return; }   /* End */
+        if (sc == 0x5B || sc == 0x5C) { g_super = 1; return; }    /* Win make */
+        if (sc == 0xDB || sc == 0xDC) { g_super = 0; return; }    /* Win break */
         return;
     }
 
@@ -106,6 +109,8 @@ void ps2kbd_isr_scancode(uint8_t sc) {
     if (sc & 0x80) return;   /* key release */
 
     char ch = g_shift ? g_smap[sc] : g_map[sc];
+    /* Super+key: emit 0x89 then the key; the window server consumes it. */
+    if (ch && g_super) { buf_push((char)0x89); buf_push(ch); return; }
     if (ch) {
         if (g_ctrl && ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 1);  /* ^a=1..^z=26 */
         else if (g_ctrl && ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 1);

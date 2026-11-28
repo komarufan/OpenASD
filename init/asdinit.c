@@ -300,7 +300,6 @@ void asdinit_main(void) {
     boot_log(" OK ", "Starting GUI Desktop Environment");
     boot_puts("Loading window server (/bin/ws)...\n");
     const char *ws_argv[] = { "/bin/ws", NULL };
-    const char *dock_argv[] = { "/bin/dock", NULL };
     uint32_t ws_pid = macho_spawn("/bin/ws", ws_argv, NULL);
     boot_puts(ws_pid ? "Window server spawned, starting desktop...\n"
                      : "ERROR: /bin/ws could not be loaded\n");
@@ -310,8 +309,6 @@ void asdinit_main(void) {
          * the window server CPU time to create its port before dock connects. */
         for (int i = 0; i < 200; i++)
             sched_yield();
-        uint32_t dock_pid = macho_spawn("/bin/dock", dock_argv, NULL);
-        if (!dock_pid) boot_puts("WARN: /bin/dock could not be loaded\n");
 
         /* Keep PID1 yielding so the GUI processes get scheduled (a plain `hlt`
          * would freeze the desktop — PID1 is never preempted by the timer).

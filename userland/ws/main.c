@@ -30,6 +30,10 @@ struct window {
 
 struct window g_windows[MAX_WINDOWS];
 int g_next_win_id = 1;
+static int g_super_pending = 0;   /* kernel sent 0x89 (Super prefix) */
+
+#define TILE_GAP 4
+#define TITLE_H  20
 
 uint32_t *g_backbuffer = NULL;
 uint32_t g_screen_w = 0;
@@ -174,6 +178,48 @@ static int hit_resize_edges(struct window *w, int32_t sx, int32_t sy) {
     return edges;
 }
 
+/* Master/stack tiling: first window takes the left half, the rest stack on the right.
+ * Tileable windows are decorated, non-minimized and mapped (id != 0). */
+static void tile_windows(void) {
+    int idx[MAX_WINDOWS];
+    int n = 0;
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        struct window *w = &g_windows[i];
+        if (w->id && !w->no_decor && !w->minimized) idx[n++] = i;
+    }
+    if (n == 0) return;
+
+    int32_t x0 = TILE_GAP;
+    int32_t y0 = TILE_GAP;
+    int32_t aw = (int32_t)g_screen_w - 2 * TILE_GAP;
+    int32_t ah = (int32_t)g_screen_h - 2 * TILE_GAP;
+    if (aw < MIN_WIN_W || ah < MIN_WIN_H + TITLE_H) return;
+
+    int32_t mw = (aw - TILE_GAP) / 2;
+    for (int k = 0; k < n; k++) {
+        struct window *w = &g_windows[idx[k]];
+        int32_t ox, oy, ow, oh;   /* outer rect, title bar included */
+        if (n == 1) {
+            ox = x0; oy = y0; ow = aw; oh = ah;
+        } else if (k == 0) {
+            ox = x0; oy = y0; ow = mw; oh = ah;
+        } else {
+            int32_t m = n - 1;
+            int32_t slot = (ah - (m - 1) * TILE_GAP) / m;
+            ox = x0 + mw + TILE_GAP;
+            ow = aw - mw - TILE_GAP;
+            oy = y0 + (k - 1) * (slot + TILE_GAP);
+            oh = slot;
+        }
+        int32_t cw = ow < MIN_WIN_W ? MIN_WIN_W : ow;
+        int32_t ch = (oh - TITLE_H) < MIN_WIN_H ? MIN_WIN_H : (oh - TITLE_H);
+        w->maximized = 0;
+        w->x = ox;
+        w->y = oy + TITLE_H;
+        resize_window(w, cw, ch);
+    }
+}
+
 int main(void) {
     /* Get Screen Info */
     if (asd_fb_info(&g_screen_w, &g_screen_h, &g_stride, &g_format) != 0) {
@@ -274,6 +320,8 @@ int main(void) {
                     for (int i = 0; i < MAX_WINDOWS; i++) g_windows[i].active = 0;
                     w->active = 1;
 
+                    tile_windows();
+
                     /* Send reply */
                     ws_msg_t reply;
                     memset(&reply, 0, sizeof(reply));
@@ -294,6 +342,7 @@ int main(void) {
                     if (msg.type == WS_MSG_DESTROY_WINDOW) {
                         asd_port_close(w->client_port);
                         w->id = 0;
+                        tile_windows();
                     } else if (msg.type == WS_MSG_SET_TITLE) {
                         strncpy(w->title, msg.title.title, sizeof(w->title));
                         w->title[sizeof(w->title) - 1] = '\0';
@@ -310,6 +359,19 @@ int main(void) {
 
         /* 2. Poll Keyboard and forward to active window */
         char k = (char)asd_kbd_poll();
+        if (k != 0 && g_super_pending) {
+            /* Super + key: the key is consumed here, not sent to windows */
+            g_super_pending = 0;
+            if (k == 't' || k == 'T') {
+                const char *argv[] = { "/bin/term", NULL };
+                const char *envp[] = { NULL };
+                asd_spawn("/bin/term", argv, envp);
+            }
+            k = 0;
+        } else if (k == (char)0x89) {
+            g_super_pending = 1;
+            k = 0;
+        }
         if (k != 0) {
             for (int i = 0; i < MAX_WINDOWS; i++) {
                 if (g_windows[i].id != 0 && g_windows[i].active) {
@@ -373,6 +435,7 @@ int main(void) {
                         if (rel_x >= w->w - 20) {
                             asd_port_close(w->client_port);
                             w->id = 0;
+                            tile_windows();
                         } else if (rel_x >= w->w - 40) {
                             if (w->maximized) {
                                 w->x = w->restore_x;
