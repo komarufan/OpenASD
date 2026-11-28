@@ -562,36 +562,6 @@ static int persist_users(block_dev_t *target) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Salted password hashing                                              */
-/* ------------------------------------------------------------------ */
-
-/*
- * Improved password hashing: mix the password with a per-user salt
- * derived from the username using multiple FNV rounds.
- * Still not bcrypt, but substantially better than bare FNV-1a.
- */
-static uint64_t hash_password(const char *pw, uint64_t salt) {
-    /* Round 1: seed with salt */
-    uint64_t h = 14695981039346656037ULL ^ salt;
-    h *= 1099511628211ULL;
-
-    /* Round 2: mix password */
-    for (const char *s = pw ? pw : ""; *s; s++) {
-        h ^= (uint8_t)*s;
-        h *= 1099511628211ULL;
-    }
-    /* Round 3: additional mixing passes to slow brute-force */
-    for (int i = 0; i < 1024; i++) {
-        h ^= h >> 33;
-        h *= 0xff51afd7ed558ccdULL;
-        h ^= h >> 33;
-        h *= 0xc4ceb9fe1a85ec53ULL;
-        h ^= h >> 33;
-    }
-    return h;
-}
-
-/* ------------------------------------------------------------------ */
 /* Helpers for reading the GPT root partition bounds                    */
 /* ------------------------------------------------------------------ */
 

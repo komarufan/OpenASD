@@ -26,11 +26,11 @@ From its custom UEFI bootloader to a robust VFS and a growing userspace, OpenASD
 - **Custom Bootloader**  
   Native UEFI boot process (`asdboot`) that sets up the hardware environment before handing off to the kernel.
 - **Advanced Scheduling**  
-  Implements a CFS-style (Completely Fair Scheduler) using red-black trees and per-CPU run queues for efficient multitasking.
+  Priority scheduler built on red-black trees. Per-CPU run-queue structures exist, but only the boot processor is started, so the system currently runs on a single CPU.
 - **Robust VFS & File Systems**  
-  Supports FAT32 (read-only) for boot media and a fully functional `ramfs` (read-write) for temporary data.
+  Supports FAT32 (read/write) for boot and installed media, and a `ramfs` (read-write) for temporary data.
 - **Secure Foundation**  
-  - Passwords are hashed using a salted, iterated mixing function (FNV-1a + Murmur-style finalization).
+  - Passwords are hashed with a salted FNV-1a variant plus Murmur-style finalization. This is not a password KDF (no bcrypt/scrypt/argon2), so it is not resistant to offline brute force; use strong passwords.
   - Strict pointer validation across all system calls to prevent userland from corrupting kernel space.
 - **Port-based IPC**  
   Inter-process communication is handled via high-performance message ports and ring buffers.
@@ -63,7 +63,7 @@ userland/    — Bare-metal userspace environment
 The kernel strictly adheres to the System V AMD64 ABI. It correctly constructs the initial stack (`argc`, `argv`, `envp`) for userland processes, ensuring seamless compatibility and standard behavior for compiled C programs.
 
 ### Syscall Interface
-OpenASD provides a minimal POSIX-like system call interface that closely mirrors the Linux x86-64 ABI. This compatibility layer allows for straightforward porting of existing simple C programs into the OpenASD ecosystem.
+OpenASD provides a minimal POSIX-like system call interface. It uses its own syscall numbering (not the Linux x86-64 ABI), so programs need to be built against `libasd`, not Linux binaries.
 
 - `rax` holds the system call number.
 - `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9` carry the arguments.
