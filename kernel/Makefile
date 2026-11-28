@@ -68,6 +68,7 @@ OBJS = \
     $(BUILD)/pic.o \
     $(BUILD)/pit.o \
     $(BUILD)/ps2kbd.o \
+    $(BUILD)/ps2mouse.o \
     $(BUILD)/syscall.o \
     $(BUILD)/syscall_entry.o \
     $(BUILD)/macho.o \
@@ -215,6 +216,7 @@ $(BUILD)/acpi_glue.o: acpi/acpi_glue.c | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(BUILD)/uacpi_%.o: acpi/uacpi/source/%.c | $(BUILD)
+$(BUILD)/ps2mouse.o: drv/ps2mouse.c | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(TARGET): $(OBJS)

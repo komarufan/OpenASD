@@ -8,7 +8,7 @@ START_OBJ   = ../libasd/build/start.o
 LD          = ld64.lld
 LDFLAGS     = -arch x86_64 \
               -platform_version macos 13.0 13.0 \
-              -e _start
+              -e _start -no_fixup_chains
 
 # Locate cargo/rustup: try known Windows path first, fall back to $HOME (Linux/Mac)
 _CARGO_SEARCH := /c/Users/Администратор/.cargo/bin/cargo \
@@ -24,7 +24,7 @@ TARGET = $(BUILD)/hx
 
 all:
 	@if [ -n "$(CARGO)" ] && [ -f "$(CARGO)" ]; then \
-		$(MAKE) _build_hx; \
+		$(MAKE) _build_hx || echo "  [skip] Failed to build hx editor (common on Windows without ld64.lld)"; \
 	else \
 		echo "  [skip] Rust/cargo not found — skipping hx editor (install rustup to enable)"; \
 	fi
